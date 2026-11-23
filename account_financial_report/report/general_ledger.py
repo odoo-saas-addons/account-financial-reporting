@@ -61,19 +61,25 @@ class GeneralLedgerReport(models.AbstractModel):
             )
         return taxes_data
 
-    def _get_account_type_domain(self, grouped_by):
+    def _get_account_type_domain(self, grouped_by, model_name="account.move.line"):
         """To avoid set all possible types, set in or not in as operator of the types
         we are interested in. In v15 we used the internal_type field (type of
         account.account.type)."""
-        at_op = "in" if grouped_by != "taxes" else "not in"
+        at_op = "=" if grouped_by != "taxes" else "!="
+        fname = "is_account_reconcile"
+        if model_name == "account.account":
+            fname = "reconcile"
         return [
-            ("account_type", at_op, ["asset_receivable", "liability_payable"]),
+            (fname, at_op, True),
         ]
 
     def _get_acc_prt_accounts_ids(self, company_id, grouped_by):
+        # In non-grouped mode, lines must stay at account level.
+        if grouped_by == "none":
+            return []
         accounts_domain = [
             ("company_ids", "in", [company_id]),
-        ] + self._get_account_type_domain(grouped_by)
+        ] + self._get_account_type_domain(grouped_by, "account.account")
         acc_prt_accounts = self.env["account.account"].search(accounts_domain)
         return acc_prt_accounts.ids
 
@@ -92,7 +98,7 @@ class GeneralLedgerReport(models.AbstractModel):
         accounts = self.env["account.account"].search(accounts_domain)
         domain += [("account_id", "in", accounts.ids)]
         if acc_prt:
-            domain += self._get_account_type_domain(grouped_by)
+            domain += self._get_account_type_domain(grouped_by, "account.move.line")
         return domain
 
     def _get_initial_balances_pl_ml_domain(
@@ -184,7 +190,10 @@ class GeneralLedgerReport(models.AbstractModel):
         initial_domain_pl = self._get_initial_balances_pl_ml_domain(
             account_ids, company_id, date_from, fy_start_date, base_domain
         )
-        return self._get_accounts_initial_balance(initial_domain_bs, initial_domain_pl)
+        gl_initial_acc = self._get_accounts_initial_balance(
+            initial_domain_bs, initial_domain_pl
+        )
+        return gl_initial_acc
 
     def _prepare_gen_ld_data_item(self, gl):
         res = {}
@@ -192,7 +201,7 @@ class GeneralLedgerReport(models.AbstractModel):
             res[key_bal] = {}
             for key_field in ["credit", "debit", "balance", "bal_curr"]:
                 field_name = key_field if key_field != "bal_curr" else "amount_currency"
-                res[key_bal][key_field] = gl[field_name]
+                res[key_bal][key_field] = gl.get(field_name, 0.0)
         return res
 
     def _prepare_gen_ld_data(self, gl_initial_acc, domain, grouped_by):
@@ -669,6 +678,9 @@ class GeneralLedgerReport(models.AbstractModel):
                     "currency_id": accounts_data[acc_id]["currency_id"],
                     "centralized": accounts_data[acc_id]["centralized"],
                     "grouped_by": grouped_by,
+                    "include_initial_balance": accounts_data[acc_id][
+                        "include_initial_balance"
+                    ],
                 }
             )
             if not gen_led_data[acc_id][grouped_by]:
